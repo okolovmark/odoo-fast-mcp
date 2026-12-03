@@ -159,8 +159,8 @@ def test_local_use_keeps_the_connection_tools():
     assert {"connect", "disconnect", "list_databases"} <= _stdio_tool_names()
 
 
-def test_local_use_has_no_upload_tool():
-    # A link acts as the person it was issued to through their stored
-    # credential, and over stdio there is neither a credential nor an HTTP
-    # server for the file to go to.
-    assert "begin_upload" not in _stdio_tool_names()
+def test_local_use_offers_the_upload_tool_too():
+    # Over stdio the server is the person's own, logged in as them, and a
+    # listener on 127.0.0.1 takes the file: a skill attaches a demo video the
+    # same way through either server.
+    assert "begin_upload" in _stdio_tool_names()

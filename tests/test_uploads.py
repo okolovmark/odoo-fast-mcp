@@ -24,6 +24,7 @@ from odoo_fast_mcp.connection import registry
 from odoo_fast_mcp.uploads import UPLOAD_PATH, Uploads, begin_upload
 
 BASE = "https://mcp.example.test"
+TARGET = "db@https://odoo.example.test"
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
 
 
@@ -35,6 +36,7 @@ class FakeManager:
         self.deny = deny
         self.created = []
         self.calls = []
+        self.target = TARGET
 
     def read(self, model, ids, fields=None):
         if model == "ir.attachment":
@@ -87,7 +89,7 @@ def client_for(service: Uploads) -> TestClient:
 
 def issue(service: Uploads, **overrides) -> str:
     args = {"identity": "mark@example.test", "model": "project.task", "res_id": 42,
-            "name": "before.png", "mimetype": None, **overrides}
+            "name": "before.png", "mimetype": None, "target": TARGET, **overrides}
     url = service.issue(**args)
     return url.removeprefix(BASE)
 
@@ -227,14 +229,28 @@ def test_an_access_error_from_odoo_is_a_403_with_its_message(store, odoo):
 
 
 def test_no_stored_credential_is_a_401(store, monkeypatch):
-    class SignedOut(FakeManager):
-        def execute_kw(self, *args, **kwargs):
+    class SignedOut:
+        """A manager with no session behind it: everything it is asked raises."""
+
+        def __getattr__(self, name):
             msg = "Not connected to Odoo."
             raise ConnectionError(msg)
 
     monkeypatch.setattr(registry, "get", lambda identity: SignedOut())
     service = Uploads(store, BASE)
     assert client_for(service).post(issue(service), content=PNG).status_code == 401
+
+
+def test_a_link_stores_nothing_once_the_session_is_on_another_database(store, odoo):
+    # `connect(env_profile=...)` moves a local server between databases. Record
+    # 42 there is another record, or none: the file must not land on it.
+    service = Uploads(store, BASE)
+    path = issue(service)
+    odoo.target = "prod@https://odoo.example.test"
+    response = client_for(service).post(path, content=PNG)
+    assert response.status_code == 409
+    assert TARGET in response.json()["error"]
+    assert odoo.created == []
 
 
 # --- the tool ----------------------------------------------------------------
@@ -254,6 +270,12 @@ def test_the_tool_returns_a_link_and_the_command_to_use_it(service, odoo):
     assert result["record"] == "Fix the scrap report"
     assert result["expires_in"] == service.ttl_seconds
     assert result["max_bytes"] == service.max_bytes
+
+
+def test_the_link_is_bound_to_the_database_the_record_was_checked_on(service, odoo, store):
+    result = asyncio.run(begin_upload("project.task", 42, "before.png"))
+    ticket = store.take_upload(result["upload_url"].rsplit("/", 1)[1])
+    assert ticket["target"] == TARGET
 
 
 def test_the_link_from_the_tool_uploads(service, odoo):

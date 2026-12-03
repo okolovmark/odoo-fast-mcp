@@ -9,6 +9,7 @@ A Model Context Protocol (MCP) server for Odoo 16+ using OdooRPC. This server en
 - **Model Introspection**: Discover models and field definitions
 - **Method Execution**: Call any Odoo model method (workflow actions, custom methods)
 - **Report Generation**: Generate and download Odoo reports (PDF)
+- **File uploads**: Attach a local file to a record without the bytes passing through the model
 - **MCP Resources**: Access connection status and model info as MCP resources
 - **Multi-user mode**: OAuth sign-in with each caller's own Odoo login, one session per person
 
@@ -107,6 +108,12 @@ else `message_post` accepts go through `execute`.
 | ------------ | --------------------------------------- |
 | `execute`    | Execute any method on an Odoo model (destructive) |
 | `get_report` | Generate and save an Odoo report as PDF |
+
+### Files
+
+| Tool           | Description                                                        |
+| -------------- | ------------------------------------------------------------------ |
+| `begin_upload` | Attach a local file to a record without base64 ([how](#attaching-files)) |
 
 ### Record links
 
@@ -350,9 +357,24 @@ uploads over 1920 px, so the `checksum` in the answer equals `sha1sum FILE`. To
 show files in the chatter, post a note with `execute` `message_post` and their
 `attachment_ids`.
 
-The caller needs a shell that can reach the server, as Claude Code has. Over
-stdio there is no `begin_upload`: no HTTP server to send to, and no stored
-credential for a link to act as.
+The caller needs a shell that can reach the server, as Claude Code has.
+
+**Over stdio** the server runs on your own machine, logged in from its
+environment, and offers the same `begin_upload` with the same answer. It has
+no HTTP server of its own, so the first link asked for opens a listener on
+`127.0.0.1`, on a port the system picks, and the command reads:
+
+```bash
+curl -sS --fail-with-body --data-binary @FILE 'http://127.0.0.1:<port>/upload/<ticket>'
+```
+
+The same limits hold: one file per link, 10 minutes, 20 MB, the attachment
+stored by the session that asked. A link is refused with a 409 if `connect` has
+moved the server to another database since it was issued, since the same
+record id there is another record. The shell must reach the machine's own
+loopback, which a sandbox with its own network namespace does not. A server
+started with `--transport http` and no sign-in offers no `begin_upload`: it may
+not be on the caller's machine.
 
 ### Adding it to Claude on the web
 

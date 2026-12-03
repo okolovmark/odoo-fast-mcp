@@ -54,6 +54,16 @@ class OdooConnectionManager:
                 raise ConnectionError(msg)
             return self._web_url
 
+    @property
+    def target(self) -> str:
+        """The database this session is on, as ``<database>@<web_url>``.
+
+        Changes when ``connect`` moves the session to another server or
+        database, which is how work begun on one can refuse to finish on another.
+        """
+        with self._lock:
+            return f"{self.odoo.env.db}@{self.web_url}"
+
     def connect(
         self,
         host: str,

@@ -14,7 +14,7 @@ import logging
 import os
 from contextlib import asynccontextmanager, suppress
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import odoorpc
@@ -26,6 +26,9 @@ from odoo_fast_mcp.config import load_config, parse_odoo_url
 from odoo_fast_mcp.connection import odoo_manager, registry
 from odoo_fast_mcp.prompts import register_prompts
 from odoo_fast_mcp.status import enable_status
+
+if TYPE_CHECKING:
+    from odoo_fast_mcp.uploads import LoopbackUploads
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +106,13 @@ AUTHENTICATED_INSTRUCTIONS = """
     Combine with '&' (AND), '|' (OR), '!' (NOT)
 
     Example: [['active', '=', true], ['name', 'ilike', 'test']]
+"""
+
+# Added to the default instructions where a local server offers uploads.
+LOCAL_UPLOAD_INSTRUCTIONS = """
+    ## Files
+    `begin_upload` attaches a local file to a record without base64: it returns
+    a curl command, run in a shell with FILE replaced by the file's path.
 """
 
 
@@ -234,6 +244,23 @@ def _enable_odoo_auth(config: dict[str, Any]) -> None:
     logger.info("Authentication enabled: callers sign in with their own Odoo login")
 
 
+def _enable_local_uploads() -> "LoopbackUploads":
+    """Offer `begin_upload` from a server running on the person's own machine.
+
+    Over stdio the process is theirs, logged in as them, and shares their
+    machine with the shell the model runs commands in. The links point at a
+    listener on 127.0.0.1 that opens with the first one, so a skill attaches a
+    file here exactly as it does through the signed-in server.
+    """
+    from odoo_fast_mcp.uploads import LoopbackUploads, enable_uploads
+
+    uploads = LoopbackUploads()
+    enable_uploads(mcp, uploads)
+    if "begin_upload" not in (mcp.instructions or ""):
+        mcp.instructions = (mcp.instructions or "") + LOCAL_UPLOAD_INSTRUCTIONS
+    return uploads
+
+
 def resolve_transport(
     transport: str | None = None,
     host: str | None = None,
@@ -298,8 +325,14 @@ async def _main_async(
         logger.info("Starting SSE transport on %s:%d", host, port)
         await mcp.run_async(transport="sse", host=host, port=port)
     else:
+        # Signed-in callers already have uploads, over the server's own route.
+        local_uploads = None if authenticated else _enable_local_uploads()
         logger.info("Starting stdio transport")
-        await mcp.run_async(transport="stdio")
+        try:
+            await mcp.run_async(transport="stdio")
+        finally:
+            if local_uploads is not None:
+                local_uploads.close()
 
 
 def main_cli() -> None:
