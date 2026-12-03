@@ -72,6 +72,18 @@ class LoggingMiddleware(Middleware):
         return result
 
 
+# Both modes. A model reads "2026-12-03 08:00:00" as a local time unless told,
+# and the instructions are the same for every caller, so the zone itself comes
+# from `get_connection_status`.
+DATES_INSTRUCTIONS = """
+    ## Dates and times
+    Odoo stores and returns datetimes in UTC, as 'YYYY-MM-DD HH:MM:SS' with no
+    zone, and takes them in UTC too. Date fields have no time and no zone.
+    Before you show a person a datetime, convert it to their timezone: `tz` in
+    `get_connection_status`, which also names their active and allowed
+    companies. With no `tz`, say that the time is UTC.
+"""
+
 # What the server tells a model about itself once callers sign in. The default
 # instructions open with "use connect first", which is exactly wrong here.
 AUTHENTICATED_INSTRUCTIONS = """
@@ -90,7 +102,8 @@ AUTHENTICATED_INSTRUCTIONS = """
     - **Write**: create, write (update), unlink (delete), message_post (log a note)
     - **Meta**: get_model_fields, list_models, get_server_version
     - **Advanced**: execute (call any model method), get_report
-    - **Files**: begin_upload (attach a local file to a record without base64)
+    - **Files**: begin_upload (attach a local file to a record without base64),
+      read_attachment (a record's file as its text, or the image itself)
 
     `create`, `write` and `message_post` take a `context` limited to the keys
     that keep a call out of the chatter. Use them rather than `execute` for
@@ -106,7 +119,7 @@ AUTHENTICATED_INSTRUCTIONS = """
     Combine with '&' (AND), '|' (OR), '!' (NOT)
 
     Example: [['active', '=', true], ['name', 'ilike', 'test']]
-"""
+""" + DATES_INSTRUCTIONS
 
 # Added to the default instructions where a local server offers uploads.
 LOCAL_UPLOAD_INSTRUCTIONS = """
@@ -149,6 +162,7 @@ mcp: FastMCP = FastMCP(
         - **Write**: create, write (update), unlink (delete), message_post (log a note)
         - **Meta**: get_model_fields, list_models
         - **Advanced**: execute (call any model method), get_report
+        - **Files**: read_attachment (a record's file as its text, or the image itself)
 
         `create`, `write` and `message_post` take a `context` limited to the keys
         that keep a call out of the chatter. Use them rather than `execute` for
@@ -164,7 +178,7 @@ mcp: FastMCP = FastMCP(
         Combine with '&' (AND), '|' (OR), '!' (NOT)
 
         Example: [['active', '=', true], ['name', 'ilike', 'test']]
-    """,
+    """ + DATES_INSTRUCTIONS,
     lifespan=lifespan,
 )
 mcp.add_middleware(LoggingMiddleware())

@@ -25,6 +25,8 @@ EXPECTED = {
     "search_count": (True, False, True, False),
     "name_search": (True, False, True, False),
     "read_group": (True, False, True, False),
+    # `read_attachment` reads a file through the same connection.
+    "read_attachment": (True, False, True, False),
     "get_model_fields": (True, False, True, False),
     "list_models": (True, False, True, False),
     "get_report": (True, False, True, False),

@@ -152,18 +152,19 @@ async def get_server_version() -> str:
     },
 )
 async def get_connection_status() -> dict[str, Any]:
-    """Get the current connection status and user information."""
+    """Who you act as in Odoo: user, timezone, language, active and allowed companies.
+
+    Odoo's datetimes are UTC: `tz` is the zone to show them in to this person.
+    `company` is the one new records and company-dependent values default to.
+    """
     def _get_status() -> dict[str, Any]:
         if not odoo_manager.is_connected:
             return {"connected": False}
         odoo = odoo_manager.odoo
-        info = odoo_manager.get_user_info(with_company=True)
         return {
             "connected": True,
             "database": odoo.env.db,
-            "user_id": odoo.env.uid,
-            "user_name": info["name"],
-            "company": info["company"],
+            **odoo_manager.get_user_context(),
             "version": odoo.version,
         }
     return await to_thread.run_sync(_get_status)

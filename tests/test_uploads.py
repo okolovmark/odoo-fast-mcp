@@ -31,17 +31,18 @@ PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
 class FakeManager:
     """The calling identity's Odoo session, recording what was asked of it."""
 
-    def __init__(self, records=None, deny=None):
+    def __init__(self, records=None, deny=None, content_field="datas"):
         self.records = records if records is not None else {("project.task", 42): "Fix the scrap report"}
         self.deny = deny
         self.created = []
         self.calls = []
         self.target = TARGET
+        self.attachment_content_field = content_field
 
     def read(self, model, ids, fields=None):
         if model == "ir.attachment":
             values = self.created[ids[0] - 1]
-            raw = base64.b64decode(values["datas"])
+            raw = base64.b64decode(values[self.attachment_content_field])
             return [{
                 "id": ids[0],
                 "name": values["name"],
@@ -134,6 +135,18 @@ def test_the_bytes_stored_are_the_bytes_sent(store, odoo):
     assert base64.b64decode(values["datas"]) == PNG
     assert (values["name"], values["res_model"], values["res_id"]) == ("before.png", "project.task", 42)
     assert "mimetype" not in values  # left to Odoo when the caller gave none
+
+
+def test_on_odoo_20_the_bytes_go_to_raw(store, odoo):
+    # Odoo 20 has no `datas` on ir.attachment: creating with it fails.
+    odoo.attachment_content_field = "raw"
+    service = Uploads(store, BASE)
+    response = client_for(service).post(issue(service), content=PNG)
+
+    assert response.status_code == 201
+    assert response.json()["checksum"] == hashlib.sha1(PNG).hexdigest()  # noqa: S324
+    assert base64.b64decode(odoo.created[0]["raw"]) == PNG
+    assert "datas" not in odoo.created[0]
 
 
 def test_odoo_is_told_not_to_shrink_the_image(store, odoo):

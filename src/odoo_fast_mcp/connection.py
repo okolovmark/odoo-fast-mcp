@@ -1,6 +1,8 @@
 """Odoo connection manager with thread-safe operations."""
 
+import base64
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -11,6 +13,33 @@ import odoorpc
 from odoo_fast_mcp.config import web_base_url
 
 logger = logging.getLogger(__name__)
+
+# What ir.attachment says about a file, short of its content.
+ATTACHMENT_FIELDS = ["name", "mimetype", "file_size", "type", "url", "res_model", "res_id"]
+
+
+def _is_binary_payload(value: Any) -> bool:
+    """A populated binary as Odoo 20 reads it: ``{content, size[, filename]}``."""
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("content"), str)
+        and isinstance(value.get("size"), int)
+        and value.keys() <= {"content", "size", "filename"}
+    )
+
+
+def _without_binary_payloads(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each binary as its size and name, its base64 content left out.
+
+    Up to Odoo 19 the ``bin_size`` context does this on the server, as a size
+    such as ``"2.43 Kb"``. Odoo 20 ignores ``bin_size`` and sends every
+    populated binary in full, so it is dropped here instead.
+    """
+    for record in records:
+        for name, value in record.items():
+            if _is_binary_payload(value):
+                record[name] = {key: item for key, item in value.items() if key != "content"}
+    return records
 
 
 class OdooConnectionManager:
@@ -116,20 +145,54 @@ class OdooConnectionManager:
                 msg = f"Connection failed: {e}"
                 raise ConnectionError(msg) from e
 
-    def get_user_info(self, with_company: bool = False) -> dict[str, Any]:
-        """Read the authenticated user's name (and company) with an explicit field list.
+    def get_user_info(self) -> dict[str, Any]:
+        """Read the authenticated user's name with an explicit field list.
 
         A bare ``env.user.name`` makes odoorpc read the whole res.users record,
         which fires every computed field on the model — restricted service
         accounts then hit AccessError on models they cannot read (e.g. a custom
         compute touching account.move.line without compute_sudo).
         """
-        fields = ["name", "company_id"] if with_company else ["name"]
-        rec = self.odoo.execute("res.users", "read", [self.odoo.env.uid], fields)[0]
-        info: dict[str, Any] = {"name": rec["name"]}
-        if with_company:
-            info["company"] = rec["company_id"][1] if rec["company_id"] else None
-        return info
+        rec = self.odoo.execute("res.users", "read", [self.odoo.env.uid], ["name"])[0]
+        return {"name": rec["name"]}
+
+    def get_user_context(self) -> dict[str, Any]:
+        """Who the session acts as, where, and in which timezone.
+
+        What a model needs before it shows a person a datetime (Odoo's are UTC)
+        or a figure that depends on the company. Read with explicit field lists
+        for the reason :meth:`get_user_info` gives.
+        """
+        rec = self.odoo.execute(
+            "res.users", "read", [self.odoo.env.uid],
+            ["name", "login", "tz", "lang", "company_id", "company_ids"],
+        )[0]
+        companies = self.odoo.execute("res.company", "read", rec["company_ids"], ["name"])
+        return {
+            "user_id": rec["id"],
+            "user_name": rec["name"],
+            "login": rec["login"],
+            "tz": rec["tz"] or None,
+            "lang": rec["lang"] or None,
+            "company": rec["company_id"][1] if rec["company_id"] else None,
+            "companies": [company["name"] for company in companies],
+        }
+
+    @property
+    def major_version(self) -> int | None:
+        """Odoo's major version: 16 for ``16.0``, 19 for ``saas~19.2``, 20 for ``20.0``."""
+        match = re.search(r"\d+", self.odoo.version or "")
+        return int(match.group()) if match else None
+
+    @property
+    def attachment_content_field(self) -> str:
+        """The ir.attachment field that takes and gives a file as base64 over RPC.
+
+        ``datas`` up to Odoo 19. Odoo 20 dropped it: ``raw`` takes a base64
+        string and reads back as ``{content, size, filename}``.
+        """
+        major = self.major_version
+        return "raw" if major is not None and major >= 20 else "datas"
 
     def disconnect(self) -> dict[str, str]:
         """Disconnect from Odoo server."""
@@ -167,8 +230,17 @@ class OdooConnectionManager:
         ids: list[int],
         fields: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Read records by IDs."""
-        return self.odoo.execute(model, "read", ids, fields or [])
+        """Read records by IDs.
+
+        Without a field list every field is read, and a binary would come back
+        as its base64 content: twenty partners measured 273 KB, 154 KB of it
+        avatars and images. Then each binary comes back as its size instead. A
+        binary named in ``fields`` still comes back whole.
+        """
+        if fields:
+            return self.odoo.execute(model, "read", ids, fields)
+        records = self.odoo.execute_kw(model, "read", [ids, []], {"context": {"bin_size": True}})
+        return _without_binary_payloads(records)
 
     def search_read(
         self,
@@ -179,11 +251,37 @@ class OdooConnectionManager:
         limit: int | None = None,
         order: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Search and read records in a single call."""
+        """Search and read records in a single call.
+
+        Without a field list each binary comes back as its size, as in :meth:`read`.
+        """
         domain = domain or []
-        return self.odoo.env[model].search_read(
-            domain, fields=fields, offset=offset, limit=limit, order=order,
+        if fields:
+            return self.odoo.env[model].search_read(
+                domain, fields=fields, offset=offset, limit=limit, order=order,
+            )
+        records = self.odoo.env[model].with_context(bin_size=True).search_read(
+            domain, fields=None, offset=offset, limit=limit, order=order,
         )
+        return _without_binary_payloads(records)
+
+    def read_attachment(self, attachment_id: int, with_index: bool = False) -> dict[str, Any]:
+        """What ir.attachment says about a file, without its content.
+
+        ``index_content`` is the text Odoo extracted from the file. It is read
+        only when asked for: on a long PDF it is the whole document.
+        """
+        fields = [*ATTACHMENT_FIELDS, "index_content"] if with_index else ATTACHMENT_FIELDS
+        return self.odoo.execute_kw("ir.attachment", "read", [[attachment_id], fields], {})[0]
+
+    def attachment_bytes(self, attachment_id: int) -> bytes:
+        """A file's content, as bytes."""
+        field = self.attachment_content_field
+        row = self.odoo.execute_kw("ir.attachment", "read", [[attachment_id], [field]], {})[0]
+        value = row[field]
+        if isinstance(value, dict):  # Odoo 20
+            value = value.get("content")
+        return base64.b64decode(value) if value else b""
 
     def read_group(
         self,

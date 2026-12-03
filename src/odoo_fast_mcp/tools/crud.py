@@ -108,7 +108,8 @@ async def read(
         str | None,
         Field(
             description="JSON array of field names to read, e.g., '[\"name\", \"email\"]'. "
-            "None returns all fields.",
+            "None returns all fields, each binary as its size: name a binary "
+            "field to get its content, or use read_attachment for a file.",
         ),
     ] = None,
     with_url: Annotated[bool, Field(description=WITH_URL_DESCRIPTION)] = True,
@@ -151,7 +152,8 @@ async def search_read(
         str | None,
         Field(
             description="JSON array of field names, e.g., '[\"name\", \"email\", \"phone\"]'. "
-            "None returns all fields.",
+            "None returns all fields, each binary as its size: name a binary "
+            "field to get its content, or use read_attachment for a file.",
         ),
     ] = None,
     offset: Annotated[int, Field(description="Number of records to skip", ge=0)] = 0,

@@ -55,7 +55,7 @@ in other project you can use it like this:
 | `disconnect`            | Disconnect from the current session             |
 | `list_databases`        | List available databases on an Odoo server      |
 | `get_server_version`    | Get the version of the connected Odoo server    |
-| `get_connection_status` | Get current connection status and user info     |
+| `get_connection_status` | Who you act as: user, timezone, language, companies |
 
 ### Read Operations
 
@@ -111,9 +111,41 @@ else `message_post` accepts go through `execute`.
 
 ### Files
 
-| Tool           | Description                                                        |
-| -------------- | ------------------------------------------------------------------ |
-| `begin_upload` | Attach a local file to a record without base64 ([how](#attaching-files)) |
+| Tool              | Description                                                        |
+| ----------------- | ------------------------------------------------------------------ |
+| `begin_upload`    | Attach a local file to a record without base64 ([how](#attaching-files)) |
+| `read_attachment` | Read a file on a record: its text, or the image itself             |
+
+`read_attachment(attachment_id)` turns a file into what a model can use:
+
+- a text file up to 1 MB: its text, up to 100,000 characters
+- a PDF or Office file: the text Odoo extracted from it, which Odoo keeps only
+  with its `attachment_indexation` module installed
+- a PNG, JPEG, GIF or WebP image up to 256 KB: the image, as an image block.
+  Its type is read from the bytes, since a model API refuses an image declared
+  as another type
+- anything else, or larger: `download_url`, for a person signed in to Odoo
+
+The content is fetched only when it is returned. A record's files:
+`search_read` on `ir.attachment` with `[["res_model", "=", model], ["res_id", "=", id]]`.
+
+### Binary fields
+
+`read` and `search_read` without `fields` read every field, and a binary would
+come back as base64: twenty partners measured 273 KB, 154 KB of it avatars and
+images. Without `fields` each binary comes back as its size instead, such as
+`"2.43 Kb"` (Odoo 16 to 19, through the `bin_size` context) or
+`{"size": 2489, "filename": "avatar_128"}` (Odoo 20, which ignores `bin_size`;
+the content is dropped after the read). A binary named in `fields` still comes
+back whole.
+
+### Dates and times
+
+Odoo stores and returns datetimes in UTC with no zone, and the server's
+instructions say so. `get_connection_status` gives the zone to show them in
+(`tz`), the language, and the active and allowed companies. These come from a
+tool rather than the instructions: the instructions go out before the server
+knows who signed in, and are the same for everyone.
 
 ### Record links
 
@@ -121,6 +153,14 @@ else `message_post` accepts go through `execute`.
 the Odoo web client, built from the connection's host, port and protocol. The
 agent gets the fields, the person gets a link they can open to check the record
 for themselves. Pass `with_url=false` to leave it out of bulk pulls.
+
+### Odoo 20
+
+Odoo 20 dropped `datas` from `ir.attachment`: `begin_upload` stores the file
+through `raw` there, and `read_attachment` reads it back from `raw`. Both pick
+the field from the server's version. Odoo 20 still serves the `/jsonrpc`
+endpoint OdooRPC speaks, deprecated since Odoo 19 and due to be removed in
+Odoo 22.
 
 ## Configuration ⚙️
 
@@ -354,8 +394,8 @@ The bytes go from the shell straight to the server, which stores them as an
 serves one file, expires after 10 minutes, is burnt by its first request and
 takes up to 20 MB. Images are stored as sent, not shrunk the way Odoo shrinks
 uploads over 1920 px, so the `checksum` in the answer equals `sha1sum FILE`. To
-show files in the chatter, post a note with `execute` `message_post` and their
-`attachment_ids`.
+show files in the chatter, post a note with `message_post` and their
+`attachment_ids`. `read_attachment` reads a file back.
 
 The caller needs a shell that can reach the server, as Claude Code has.
 

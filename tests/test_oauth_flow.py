@@ -309,3 +309,83 @@ def test_a_wide_screenshot_is_stored_unshrunk(client, server):
         _call(client, server, headers, "unlink", {
             "model": "ir.attachment", "ids": json.dumps([attachment["id"]]),
         })
+
+
+def _raw_call(client, server, headers, name, arguments) -> dict:
+    """One tools/call; returns the whole result, its content blocks included."""
+    response = client.post(f"{server}/mcp", headers=headers, json={
+        "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments}})
+    data = next(line[5:] for line in response.text.splitlines() if line.startswith("data:"))
+    result = json.loads(data)["result"]
+    assert not result.get("isError"), result
+    return result
+
+
+def _upload(client, server, headers, content: bytes, filename: str, mimetype=None) -> dict:
+    partner = _call(client, server, headers, "search", {"model": "res.partner", "limit": 1})[0]
+    link = _call(client, server, headers, "begin_upload", {
+        "model": "res.partner", "res_id": partner, "filename": filename, "mimetype": mimetype,
+    })
+    uploaded = client.post(link["upload_url"], content=content)
+    assert uploaded.status_code == 201, uploaded.text
+    return uploaded.json()
+
+
+def test_a_read_without_fields_brings_no_binary_content(client, server):
+    # Every partner has avatars, generated when there is no image. As base64
+    # they are kilobytes each; read without fields they come back as a size.
+    headers = _mcp_session(client, server)
+    records = _call(client, server, headers, "search_read", {
+        "model": "res.partner", "limit": 5, "with_url": False,
+    })
+    assert records
+    for record in records:
+        for name in ("avatar_128", "avatar_1920", "image_1920"):
+            value = record[name]
+            assert not (isinstance(value, dict) and "content" in value), (name, value)
+            assert not (isinstance(value, str) and len(value) > 64), (name, value[:40])
+
+
+def test_an_uploaded_image_reads_back_as_the_image(client, server):
+    headers = _mcp_session(client, server)
+    png = _wide_png(width=64, height=8)
+    attachment = _upload(client, server, headers, png, "small.png")
+    try:
+        result = _raw_call(client, server, headers, "read_attachment", {
+            "attachment_id": attachment["id"],
+        })
+        info = json.loads(result["content"][0]["text"])
+        assert (info["kind"], info["mimetype"]) == ("image", "image/png")
+        image = result["content"][1]
+        assert (image["type"], image["mimeType"]) == ("image", "image/png")
+        assert base64.b64decode(image["data"]) == png
+    finally:
+        _call(client, server, headers, "unlink", {
+            "model": "ir.attachment", "ids": json.dumps([attachment["id"]]),
+        })
+
+
+def test_an_uploaded_text_file_reads_back_as_its_text(client, server):
+    headers = _mcp_session(client, server)
+    text = "qty;name\n3;Résistance 10 kΩ\n"
+    attachment = _upload(client, server, headers, text.encode(), "parts.csv", "text/csv")
+    try:
+        result = _raw_call(client, server, headers, "read_attachment", {
+            "attachment_id": attachment["id"],
+        })
+        info = json.loads(result["content"][0]["text"])
+        assert (info["kind"], info["text"]) == ("text", text)
+        assert info["download_url"].endswith(f"/web/content/{attachment['id']}?download=true")
+    finally:
+        _call(client, server, headers, "unlink", {
+            "model": "ir.attachment", "ids": json.dumps([attachment["id"]]),
+        })
+
+
+def test_the_status_names_the_timezone_and_the_companies(client, server):
+    headers = _mcp_session(client, server)
+    status = _call(client, server, headers, "get_connection_status", {})
+    assert status["connected"] is True
+    assert "tz" in status
+    assert status["company"] in status["companies"]

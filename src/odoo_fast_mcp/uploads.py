@@ -203,7 +203,7 @@ def _store_in_odoo(ticket: dict[str, Any], body: bytes) -> dict[str, Any]:
         raise _Moved(msg)
     values = {
         "name": ticket["name"],
-        "datas": base64.b64encode(body).decode(),
+        manager.attachment_content_field: base64.b64encode(body).decode(),
         "res_model": ticket["model"],
         "res_id": ticket["res_id"],
     }
@@ -321,10 +321,11 @@ async def begin_upload(
 ) -> dict[str, Any]:
     """Get a one-time link that stores a local file on an Odoo record as an attachment.
 
-    Use this instead of base64 `datas` in `create` on ir.attachment: run the
-    returned `command` in a shell with FILE replaced by the file's path. The
-    bytes go straight to this server, never through the conversation, and are
-    stored exactly as sent, as the Odoo user you are connected as.
+    Use this instead of base64 `datas` (`raw` on Odoo 20) in `create` on
+    ir.attachment: run the returned `command` in a shell with FILE replaced by
+    the file's path. The bytes go straight to this server, never through the
+    conversation, and are stored exactly as sent, as the Odoo user you are
+    connected as.
 
     One link, one file, within `expires_in` seconds, up to `max_bytes`. The
     upload answers with the attachment's `id` and its sha1 `checksum`; compare
@@ -332,7 +333,8 @@ async def begin_upload(
     `message_post` and `attachment_ids`: one note can carry several.
 
     Needs a shell that can reach this server. Without one, a small file can
-    still go through `create` on ir.attachment with base64 `datas`.
+    still go through `create` on ir.attachment with base64 `datas` (`raw` on
+    Odoo 20).
     """
     if _uploads is None:
         msg = "Uploads are not enabled on this server."
