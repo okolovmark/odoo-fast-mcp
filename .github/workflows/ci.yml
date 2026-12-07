@@ -77,16 +77,21 @@ jobs:
         if: matrix.secret == 'key'
         id: key
         run: |
-          key=$(docker exec odoo odoo shell -d test --db_host postgres --db_user odoo \
-            --db_password odoo --no-http --log-level error <<'PY' | sed -n 's/^KEY=//p'
+          # -i: without it docker exec gives the shell no stdin, and it exits
+          # having run nothing.
+          docker exec -i odoo odoo shell -d test --db_host postgres --db_user odoo \
+            --db_password odoo --no-http --log-level error > shell.out 2>&1 <<'PY' || true
           admin = env.ref("base.user_admin")
           print("KEY=" + env["res.users.apikeys"].with_user(admin)._generate("rpc", "ci", None))
           env.cr.commit()
           PY
-          )
-          test -n "$key" || { echo "::error::no API key from odoo shell"; exit 1; }
+          key=$(sed -n 's/^KEY=//p' shell.out)
+          if [ -z "$key" ]; then
+            echo "::error::no API key from odoo shell"; tail -40 shell.out; exit 1
+          fi
           echo "::add-mask::$key"
           echo "secret=$key" >> "$GITHUB_OUTPUT"
+          rm shell.out
       - name: End-to-end tests
         env:
           ODOO_TEST_URL: http://localhost:8069
