@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    # Unit tests and lint. The end-to-end tests skip here: no Odoo.
+    name: Unit and ruff (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install
+        run: uv sync --extra dev --python ${{ matrix.python }}
+      - name: Ruff
+        run: uv run ruff check src tests
+      - name: Unit tests
+        run: uv run pytest -q
+
+  e2e:
+    # tests/test_oauth_flow.py against a real Odoo: sign-in, uploads, reads,
+    # read_group and writes, through the HTTP server as claude.ai calls it.
+    # Odoo 16 is the Kaertech connector, 17 a local server, 20 a local server
+    # with a password (/jsonrpc) and with an API key (JSON-2).
+    name: End to end (Odoo ${{ matrix.odoo }}, ${{ matrix.expect }})
+    needs: unit
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {odoo: "16", secret: password, expect: jsonrpc}
+          - {odoo: "17", secret: password, expect: jsonrpc}
+          - {odoo: "20", secret: password, expect: jsonrpc}
+          - {odoo: "20", secret: key, expect: json2}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+        options: >-
+          --health-cmd="pg_isready -U odoo"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install
+        run: uv sync --extra dev --python 3.13
+      - name: Start Odoo ${{ matrix.odoo }}
+        run: |
+          # Odoo 20 listens on 127.0.0.1 unless told otherwise, which the
+          # published port does not reach.
+          docker run -d --name odoo --network "${{ job.services.postgres.network }}" \
+            -e HOST=postgres -e USER=odoo -e PASSWORD=odoo -p 8069:8069 \
+            odoo:${{ matrix.odoo }} -- --http-interface 0.0.0.0 \
+            --database test --init base,mail --without-demo all
+          for i in $(seq 1 60); do
+            if curl -sf -o /dev/null http://localhost:8069/web/login?db=test; then
+              echo "Odoo answers after $((i * 5)) s"; exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Odoo did not answer within 5 minutes"
+          docker logs --tail 80 odoo
+          exit 1
+      - name: Use an API key
+        if: matrix.secret == 'key'
+        id: key
+        run: |
+          key=$(docker exec odoo odoo shell -d test --db_host postgres --db_user odoo \
+            --db_password odoo --no-http --log-level error <<'PY' | sed -n 's/^KEY=//p'
+          admin = env.ref("base.user_admin")
+          print("KEY=" + env["res.users.apikeys"].with_user(admin)._generate("rpc", "ci", None))
+          env.cr.commit()
+          PY
+          )
+          test -n "$key" || { echo "::error::no API key from odoo shell"; exit 1; }
+          echo "::add-mask::$key"
+          echo "secret=$key" >> "$GITHUB_OUTPUT"
+      - name: End-to-end tests
+        env:
+          ODOO_TEST_URL: http://localhost:8069
+          ODOO_TEST_DB: test
+          ODOO_TEST_USER: admin
+          ODOO_TEST_SECRET: ${{ matrix.secret == 'key' && steps.key.outputs.secret || 'admin' }}
+          ODOO_TEST_EXPECT_TRANSPORT: ${{ matrix.expect }}
+        run: uv run pytest -q tests/test_oauth_flow.py
+      - name: Odoo log
+        if: failure()
+        run: docker logs --tail 200 odoo
