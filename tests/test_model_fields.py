@@ -39,4 +39,5 @@ def test_default_attribute_list_when_none_given():
     manager = _connected_manager()
     manager.get_model_fields("res.partner")
     ((_, _, _, kwargs),) = manager._odoo.kw_calls
-    assert kwargs == {"attributes": ["string", "type", "required", "readonly", "help", "relation"]}
+    # help is asked for by name: left out, the answer is the structure only
+    assert kwargs == {"attributes": ["string", "type", "required", "readonly", "relation"]}

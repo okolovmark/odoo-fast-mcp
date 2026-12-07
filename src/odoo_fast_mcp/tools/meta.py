@@ -25,14 +25,16 @@ async def get_model_fields(
         str | None,
         Field(
             description="JSON array of field attributes to return. Default: "
-            '["string", "type", "required", "readonly", "help", "relation"]',
+            '["string", "type", "required", "readonly", "relation"]. Add "help" for '
+            'the field tooltips, "selection" for the values a selection field takes.',
         ),
     ] = None,
 ) -> dict[str, Any]:
     """Get field definitions for a model.
 
-    Returns metadata about all fields including their type, label, and constraints.
-    Useful for understanding a model's structure before querying or writing data.
+    Returns every field with its type, label, and constraints; its help text
+    only when `attributes` names "help". Useful for understanding a model's
+    structure before querying or writing data.
     """
     parsed_attrs = json.loads(attributes) if attributes else None
     return await to_thread.run_sync(

@@ -23,6 +23,8 @@ class _Model:
 
 
 class _RecordingOdoo:
+    version = "16.0"  # read_group as Odoo 16 to 18 take it
+
     def __init__(self):
         self.calls = []
         self.env = {"maintenance.equipment": _Model(self.calls)}
@@ -70,4 +72,5 @@ def test_the_tool_counts_every_group_in_one_call_by_default(monkeypatch):
         "limit": None,
         "orderby": None,
         "lazy": False,
+        "context": None,
     }]

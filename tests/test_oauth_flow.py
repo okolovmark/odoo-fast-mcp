@@ -20,6 +20,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import socket
 import struct
@@ -389,3 +390,86 @@ def test_the_status_names_the_timezone_and_the_companies(client, server):
     assert status["connected"] is True
     assert "tz" in status
     assert status["company"] in status["companies"]
+
+
+def _call_error(client, server, headers, name, arguments) -> str:
+    """One tools/call that must fail; returns the error text the caller sees."""
+    response = client.post(f"{server}/mcp", headers=headers, json={
+        "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments}})
+    data = next(line[5:] for line in response.text.splitlines() if line.startswith("data:"))
+    result = json.loads(data)["result"]
+    assert result.get("isError"), result
+    return result["content"][0]["text"]
+
+
+def _major(client, server, headers) -> int:
+    version = _call(client, server, headers, "get_server_version", {})
+    return int(re.search(r"\d+", version).group())
+
+
+def test_the_session_uses_the_expected_transport(client, server):
+    # ODOO_TEST_EXPECT_TRANSPORT=json2 when ODOO_TEST_SECRET is an API key on 19+
+    expected = os.getenv("ODOO_TEST_EXPECT_TRANSPORT")
+    if not expected:
+        pytest.skip("set ODOO_TEST_EXPECT_TRANSPORT to check the transport")
+    headers = _mcp_session(client, server)
+    assert _call(client, server, headers, "get_connection_status", {})["transport"] == expected
+
+
+def test_read_group_counts_what_search_count_counts(client, server):
+    # On Odoo 19+ this goes through formatted_read_group: Odoo 20's read_group
+    # takes other arguments and the old call fails there.
+    headers = _mcp_session(client, server)
+    groups = _call(client, server, headers, "read_group", {
+        "model": "res.partner", "groupby": '["is_company"]',
+    })
+    total = _call(client, server, headers, "search_count", {"model": "res.partner"})
+    assert sum(group["__count"] for group in groups) == total
+    assert all("__domain" in group and "is_company" in group for group in groups)
+
+
+def test_archived_records_come_in_with_active_test_false(client, server):
+    # Every database has archived users (the superuser, the portal and public templates).
+    headers = _mcp_session(client, server)
+    active = _call(client, server, headers, "search_count", {"model": "res.users"})
+    every = _call(client, server, headers, "search_count", {
+        "model": "res.users", "context": '{"active_test": false}',
+    })
+    assert every > active
+    assert "not accepted" in _call_error(client, server, headers, "search_count", {
+        "model": "res.users", "context": '{"lang": "fr_FR"}',
+    })
+
+
+def test_fields_come_without_help_unless_asked(client, server):
+    headers = _mcp_session(client, server)
+    plain = _call(client, server, headers, "get_model_fields", {"model": "res.partner"})
+    assert not any("help" in field for field in plain.values())
+    asked = _call(client, server, headers, "get_model_fields", {
+        "model": "res.partner", "attributes": '["string", "help"]',
+    })
+    assert any("help" in field for field in asked.values())
+
+
+def test_updates_write_different_values_from_odoo_19(client, server):
+    headers = _mcp_session(client, server)
+    ids = [
+        _call(client, server, headers, "create", {"model": "res.partner", "values": json.dumps({"name": name})})["id"]
+        for name in ("e2e-a", "e2e-b")
+    ]
+    updates = json.dumps([{"id": ids[0], "values": {"name": "e2e-A"}},
+                          {"id": ids[1], "values": {"name": "e2e-B"}}])
+    try:
+        if _major(client, server, headers) >= 19:
+            assert _call(client, server, headers, "write", {"model": "res.partner", "updates": updates}) is True
+            rows = _call(client, server, headers, "read", {
+                "model": "res.partner", "ids": json.dumps(ids), "fields": '["name"]', "with_url": False,
+            })
+            assert sorted(row["name"] for row in rows) == ["e2e-A", "e2e-B"]
+        else:
+            assert "Odoo 19 or later" in _call_error(client, server, headers, "write", {
+                "model": "res.partner", "updates": updates,
+            })
+    finally:
+        _call(client, server, headers, "unlink", {"model": "res.partner", "ids": json.dumps(ids)})

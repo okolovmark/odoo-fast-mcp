@@ -15,13 +15,13 @@ async def get_status() -> dict[str, Any]:
         return {"connected": False}
 
     def _get_info() -> dict[str, Any]:
-        odoo = odoo_manager.odoo
         return {
             "connected": True,
-            "database": odoo.env.db,
+            "database": odoo_manager.database,
             "user": odoo_manager.get_user_info()["name"],
-            "uid": odoo.env.uid,
-            "version": odoo.version,
+            "uid": odoo_manager.uid,
+            "version": odoo_manager.get_server_version(),
+            "transport": odoo_manager.transport,
         }
 
     return await to_thread.run_sync(_get_info)

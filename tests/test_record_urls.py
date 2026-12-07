@@ -64,10 +64,10 @@ def test_manager_learns_its_web_url_on_login(monkeypatch):
 class _FakeManager:
     web_url = WEB
 
-    def search_read(self, model, domain, fields, offset, limit, order):
+    def search_read(self, model, domain, fields, offset, limit, order, context=None):
         return [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}]
 
-    def read(self, model, ids, fields):
+    def read(self, model, ids, fields, context=None):
         return [{"id": i, "name": f"R{i}"} for i in ids]
 
     def create(self, model, values, context=None):

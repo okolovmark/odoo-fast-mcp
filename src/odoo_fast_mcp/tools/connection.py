@@ -160,11 +160,11 @@ async def get_connection_status() -> dict[str, Any]:
     def _get_status() -> dict[str, Any]:
         if not odoo_manager.is_connected:
             return {"connected": False}
-        odoo = odoo_manager.odoo
         return {
             "connected": True,
-            "database": odoo.env.db,
+            "database": odoo_manager.database,
             **odoo_manager.get_user_context(),
-            "version": odoo.version,
+            "version": odoo_manager.get_server_version(),
+            "transport": odoo_manager.transport,
         }
     return await to_thread.run_sync(_get_status)

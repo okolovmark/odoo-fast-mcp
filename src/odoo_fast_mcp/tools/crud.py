@@ -38,6 +38,53 @@ def _with_urls(records: list[dict[str, Any]], model: str) -> list[dict[str, Any]
     return records
 
 
+# Context keys a read may carry. `active_test: false` takes archived records in
+# without rewriting the domain; `allowed_company_ids` reads in those of the
+# user's companies (the first is the active one, which company-dependent fields
+# such as standard_price are read for). Odoo refuses a company the user is not
+# in. Writes keep refusing both: a write in another company goes through
+# `execute`, which is confirmed every time.
+READ_CONTEXT_KEYS = frozenset({"active_test", "allowed_company_ids"})
+
+READ_CONTEXT_DESCRIPTION = (
+    "JSON object, e.g. '{\"active_test\": false}' to include archived records, or "
+    "'{\"allowed_company_ids\": [3, 1]}' to read in those of your companies, the first "
+    "being the active one. Accepted keys: active_test, allowed_company_ids."
+)
+
+
+def _read_context(context: str | None) -> dict[str, Any] | None:
+    """Parse a read tool's ``context`` argument, refusing every key but the two."""
+    if not context:
+        return None
+    parsed = json.loads(context)
+    if not isinstance(parsed, dict):
+        msg = "context must be a JSON object"
+        raise TypeError(msg)
+    if not parsed:
+        return None
+    refused = sorted(set(parsed) - READ_CONTEXT_KEYS)
+    if refused:
+        msg = (
+            f"Context key(s) {', '.join(refused)} are not accepted on reads. "
+            f"Accepted: {', '.join(sorted(READ_CONTEXT_KEYS))}."
+        )
+        raise ValueError(msg)
+    if "active_test" in parsed and not isinstance(parsed["active_test"], bool):
+        msg = "active_test must be true or false"
+        raise ValueError(msg)
+    if "allowed_company_ids" in parsed:
+        companies = parsed["allowed_company_ids"]
+        if not (
+            isinstance(companies, list)
+            and companies
+            and all(isinstance(c, int) and not isinstance(c, bool) for c in companies)
+        ):
+            msg = "allowed_company_ids must be a non-empty list of company ids"
+            raise ValueError(msg)
+    return parsed
+
+
 WITH_URL_DESCRIPTION = (
     "Attach `_url` — the record's form view in the Odoo web client — to each "
     "record. Turn off for bulk pulls nobody will click."
@@ -74,6 +121,7 @@ async def search(
     order: Annotated[
         str | None, Field(description="Sort order, e.g., 'name asc, id desc'"),
     ] = None,
+    context: Annotated[str | None, Field(description=READ_CONTEXT_DESCRIPTION)] = None,
 ) -> list[int]:
     """Search for record IDs matching a domain filter.
 
@@ -88,6 +136,7 @@ async def search(
             offset=offset,
             limit=limit,
             order=order,
+            context=_read_context(context),
         ),
     )
 
@@ -113,6 +162,7 @@ async def read(
         ),
     ] = None,
     with_url: Annotated[bool, Field(description=WITH_URL_DESCRIPTION)] = True,
+    context: Annotated[str | None, Field(description=READ_CONTEXT_DESCRIPTION)] = None,
 ) -> list[dict[str, Any]]:
     """Read specific records by their IDs.
 
@@ -122,8 +172,11 @@ async def read(
     """
     parsed_ids = json.loads(ids)
     parsed_fields = json.loads(fields) if fields else None
+    parsed_context = _read_context(context)
     records = await to_thread.run_sync(
-        lambda: odoo_manager.read(model=model, ids=parsed_ids, fields=parsed_fields),
+        lambda: odoo_manager.read(
+            model=model, ids=parsed_ids, fields=parsed_fields, context=parsed_context,
+        ),
     )
     return _with_urls(records, model) if with_url else records
 
@@ -164,6 +217,7 @@ async def search_read(
         str | None, Field(description="Sort order, e.g., 'create_date desc'"),
     ] = None,
     with_url: Annotated[bool, Field(description=WITH_URL_DESCRIPTION)] = True,
+    context: Annotated[str | None, Field(description=READ_CONTEXT_DESCRIPTION)] = None,
 ) -> list[dict[str, Any]]:
     """Search for records and return their data in a single operation.
 
@@ -179,6 +233,7 @@ async def search_read(
     """
     parsed_domain = json.loads(domain)
     parsed_fields = json.loads(fields) if fields else None
+    parsed_context = _read_context(context)
     records = await to_thread.run_sync(
         lambda: odoo_manager.search_read(
             model=model,
@@ -187,6 +242,7 @@ async def search_read(
             offset=offset,
             limit=limit,
             order=order,
+            context=parsed_context,
         ),
     )
     return _with_urls(records, model) if with_url else records
@@ -207,14 +263,18 @@ async def search_count(
         str,
         Field(description="Search domain as JSON string, e.g., '[[\"active\", \"=\", true]]'"),
     ] = "[]",
+    context: Annotated[str | None, Field(description=READ_CONTEXT_DESCRIPTION)] = None,
 ) -> int:
     """Count the number of records matching a domain.
 
     Useful for pagination or checking if records exist without fetching data.
     """
     parsed_domain = json.loads(domain)
+    parsed_context = _read_context(context)
     return await to_thread.run_sync(
-        lambda: odoo_manager.search_count(model=model, domain=parsed_domain),
+        lambda: odoo_manager.search_count(
+            model=model, domain=parsed_domain, context=parsed_context,
+        ),
     )
 
 
@@ -239,6 +299,7 @@ async def name_search(
         Field(description="Comparison operator for name matching"),
     ] = "ilike",
     limit: Annotated[int, Field(description="Maximum results to return", ge=1)] = 100,
+    context: Annotated[str | None, Field(description=READ_CONTEXT_DESCRIPTION)] = None,
 ) -> list[dict[str, Any]]:
     """Search for records by name with fuzzy matching.
 
@@ -253,6 +314,7 @@ async def name_search(
             args=parsed_domain,
             operator=operator,
             limit=limit,
+            context=_read_context(context),
         ),
     )
     return [{"id": r[0], "name": r[1]} for r in results]
@@ -306,6 +368,7 @@ async def read_group(
     limit: Annotated[
         int | None, Field(description="Maximum number of groups to return (None for all)"),
     ] = None,
+    context: Annotated[str | None, Field(description=READ_CONTEXT_DESCRIPTION)] = None,
 ) -> list[dict[str, Any]]:
     """Count and total records per group in one query, without fetching the records.
 
@@ -318,6 +381,7 @@ async def read_group(
     parsed_domain = json.loads(domain)
     parsed_fields = json.loads(fields)
     parsed_groupby = json.loads(groupby)
+    parsed_context = _read_context(context)
     return await to_thread.run_sync(
         lambda: odoo_manager.read_group(
             model=model,
@@ -328,6 +392,7 @@ async def read_group(
             limit=limit,
             orderby=orderby,
             lazy=lazy,
+            context=parsed_context,
         ),
     )
 
@@ -434,21 +499,32 @@ async def create(
 async def write(
     model: Annotated[str, Field(description="Model name (e.g., 'res.partner')")],
     ids: Annotated[
-        str, Field(description="JSON array of record IDs to update, e.g., '[1, 2, 3]'"),
-    ],
+        str | None,
+        Field(description="JSON array of record IDs to update, e.g., '[1, 2, 3]'"),
+    ] = None,
     values: Annotated[
-        str,
+        str | None,
         Field(
-            description="JSON object of field values to update, e.g., "
+            description="JSON object of field values to set on every record in `ids`, e.g., "
             "'{\"name\": \"Updated Name\"}'",
         ),
-    ],
+    ] = None,
     context: Annotated[str | None, Field(description=CONTEXT_DESCRIPTION)] = None,
+    updates: Annotated[
+        str | None,
+        Field(
+            description="Instead of `ids` and `values`: different values per record, as a "
+            "JSON array of {\"id\": <record id>, \"values\": {...}}, e.g. "
+            "'[{\"id\": 42, \"values\": {\"phone\": \"+1 555 0100\"}}, "
+            "{\"id\": 43, \"values\": {\"phone\": \"+1 555 0101\"}}]'. One transaction: "
+            "every record is written or none. Odoo 19 and later.",
+        ),
+    ] = None,
 ) -> bool:
     """Update existing records with new values.
 
-    Modifies the specified fields on all records matching the given IDs.
-    Returns True on success.
+    Either the same `values` on every record in `ids`, or `updates` with
+    different values per record (Odoo 19 and later). Returns True on success.
 
     The old value is gone — no undo — so confirm before overwriting a field
     the person did not ask you to change, and read the record first if you
@@ -457,14 +533,55 @@ async def write(
     Not safe to retry blindly: x2many values are command lists, and
     `{"order_line": [[0, 0, {...}]]}` appends another line on every call.
     """
+    parsed_context = _quiet_context(context)
+    if updates is not None:
+        if ids is not None or values is not None:
+            msg = "Pass either `updates`, or `ids` with `values`, not both."
+            raise ValueError(msg)
+        parsed_updates = _updates(updates)
+        await to_thread.run_sync(
+            lambda: odoo_manager.write_each(
+                model=model, updates=parsed_updates, context=parsed_context,
+            ),
+        )
+        return True
+    if ids is None or values is None:
+        msg = "Pass `ids` and `values`, or `updates` for different values per record."
+        raise ValueError(msg)
     parsed_ids = json.loads(ids)
     parsed_values = json.loads(values)
-    parsed_context = _quiet_context(context)
     return await to_thread.run_sync(
         lambda: odoo_manager.write(
             model=model, ids=parsed_ids, values=parsed_values, context=parsed_context,
         ),
     )
+
+
+def _updates(updates: str) -> list[tuple[int, dict[str, Any]]]:
+    """Parse `updates` into (id, values) pairs: each id once, each values an object."""
+    parsed = json.loads(updates)
+    if not isinstance(parsed, list):
+        msg = "updates must be a JSON array of {\"id\": ..., \"values\": {...}}"
+        raise TypeError(msg)
+    if not parsed:
+        msg = "updates is empty: nothing to write"
+        raise ValueError(msg)
+    pairs: list[tuple[int, dict[str, Any]]] = []
+    for item in parsed:
+        record_id = item.get("id") if isinstance(item, dict) else None
+        record_values = item.get("values") if isinstance(item, dict) else None
+        if not isinstance(record_id, int) or isinstance(record_id, bool) or not isinstance(
+            record_values, dict,
+        ):
+            msg = f"Each update needs an integer id and a values object, got {item!r}"
+            raise TypeError(msg)
+        pairs.append((record_id, record_values))
+    seen = [record_id for record_id, _ in pairs]
+    repeated = sorted({record_id for record_id in seen if seen.count(record_id) > 1})
+    if repeated:
+        msg = f"Record id(s) {repeated} appear more than once in updates"
+        raise ValueError(msg)
+    return pairs
 
 
 @mcp.tool(

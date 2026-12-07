@@ -68,12 +68,24 @@ in other project you can use it like this:
 | `name_search`  | Search records by name with fuzzy matching                  |
 | `read_group`   | Count and aggregate records per group, without fetching them |
 
+Every read tool takes an optional `context` of two keys: `{"active_test": false}`
+includes archived records without rewriting the domain, and
+`{"allowed_company_ids": [3, 1]}` reads in those of your companies, the first
+being the one company-dependent fields are read for. Odoo refuses a company you
+are not in. Any other key is refused; writes keep refusing both.
+
+`read_group` keeps its arguments and its answer on every version. From Odoo 19
+it calls `formatted_read_group`, since Odoo 20's `read_group` takes other
+arguments: a bare field takes its own aggregator, `field:function` stays as it
+is, and each row comes back under the field's name with its `__count` and
+`__domain`, as before.
+
 ### Write Operations
 
 | Tool           | Description                                 |
 | -------------- | ------------------------------------------- |
 | `create`       | Create a new record in a model              |
-| `write`        | Update existing records (destructive)       |
+| `write`        | Update existing records (destructive); `updates` for different values per record, Odoo 19+ |
 | `unlink`       | Delete records (destructive)                |
 | `message_post` | Log an internal note in a record's chatter  |
 
@@ -91,6 +103,11 @@ the plain tools, a write that only needed to stay quiet had to go through
 `execute` and was confirmed like an `unlink`. Keys that change what a call does,
 such as `default_*` or `active_test`, still go through `execute`.
 
+`write` sets the same `values` on every record in `ids`, or, with `updates`
+(`[{"id": 42, "values": {...}}, ...]`), different values per record in one
+transaction: every record is written or none. That goes through Odoo's
+`web_save_multi`, so it needs Odoo 19 or later and is refused before.
+
 `message_post` posts what the *Log note* button posts: a note authored by the
 signed-in user, mentioning nobody. Messages to followers, mentions and anything
 else `message_post` accepts go through `execute`.
@@ -99,7 +116,7 @@ else `message_post` accepts go through `execute`.
 
 | Tool               | Description                                    |
 | ------------------ | ---------------------------------------------- |
-| `get_model_fields` | Get field definitions for a model              |
+| `get_model_fields` | Field definitions for a model; `help` only when asked |
 | `list_models`      | List all available models in the Odoo instance |
 
 ### Advanced Tools
@@ -158,9 +175,25 @@ for themselves. Pass `with_url=false` to leave it out of bulk pulls.
 
 Odoo 20 dropped `datas` from `ir.attachment`: `begin_upload` stores the file
 through `raw` there, and `read_attachment` reads it back from `raw`. Both pick
-the field from the server's version. Odoo 20 still serves the `/jsonrpc`
-endpoint OdooRPC speaks, deprecated since Odoo 19 and due to be removed in
-Odoo 22.
+the field from the server's version.
+
+### JSON-2 on Odoo 19 and later
+
+Odoo 19 deprecated `/jsonrpc`, which OdooRPC speaks, and Odoo 20 writes a
+warning of several lines into its log for every call to it; it is due to be
+removed in Odoo 22. On Odoo 19 and later the server first tries the password
+as an API key over JSON-2 (`POST /json/2/<model>/<method>`). If Odoo takes it,
+the whole session runs there: no login over `/jsonrpc` and no warning per call.
+A real password is refused by JSON-2 and the session logs in over `/jsonrpc`
+as before, so nothing breaks; put an API key (scope `rpc`, created under
+Preferences → Account Security) in place of the password to move over.
+`get_connection_status` names the `transport` in use. Odoo 16 to 18 stay on
+`/jsonrpc`.
+
+JSON-2 takes named arguments only. Calls the server makes itself name theirs;
+an `execute` whose positional arguments cannot be named (beyond a leading list
+of record ids) goes over `/jsonrpc` with the same key, and only that call is
+logged.
 
 ## Configuration ⚙️
 
