@@ -106,6 +106,7 @@ def test_a_created_record_and_a_posted_message_are_ids():
     assert create[3]["context"] == {**USER, "mail_create_nolog": True}
     assert post[2] == [42]
     assert post[3]["subtype_xmlid"] == "mail.mt_note"
+    assert post[3]["body_is_html"] is True
 
 
 def test_write_unlink_and_count_name_their_arguments():

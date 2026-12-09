@@ -66,6 +66,7 @@ class _Model:
 
 class _RecordingOdoo:
     USER_CONTEXT = {"lang": "en_US", "tz": "Asia/Manila", "uid": 7}
+    version = "20.0"
 
     def __init__(self):
         self.calls = []
@@ -116,10 +117,24 @@ def test_a_note_is_what_the_log_note_button_posts(manager):
             "body": "<p>Done</p>",
             "message_type": "comment",
             "subtype_xmlid": "mail.mt_note",
+            "body_is_html": True,
             "attachment_ids": [12, 13],
             "context": {"mail_create_nosubscribe": True},
         }),
     ]
+
+
+@pytest.mark.parametrize(
+    ("version", "flagged"), [("16.0", False), ("17.0", True), ("saas~19.2", True), ("20.0", True)],
+)
+def test_a_note_body_is_sent_as_html_where_odoo_would_escape_it(manager, version, flagged):
+    # From Odoo 17 a string body is escaped unless body_is_html says it is HTML:
+    # the note showed "<p><b>Progress</b>" as text. Odoo 16 has no such
+    # argument and takes the string as HTML.
+    manager._odoo.version = version
+    manager.message_post("project.task", 5, "<p><b>Progress</b></p>")
+    ((*_, kwargs),) = manager._odoo.calls
+    assert kwargs.get("body_is_html", False) is flagged
 
 
 def test_a_note_never_names_its_author_or_anyone_to_notify(manager):

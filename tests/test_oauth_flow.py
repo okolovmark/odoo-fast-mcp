@@ -408,6 +408,26 @@ def _major(client, server, headers) -> int:
     return int(re.search(r"\d+", version).group())
 
 
+def test_a_note_is_stored_as_html(client, server):
+    # From Odoo 17 message_post escaped a string body: the chatter showed the
+    # note's tags as text. The server marks it as HTML where Odoo needs that.
+    headers = _mcp_session(client, server)
+    partner = _call(client, server, headers, "search", {"model": "res.partner", "limit": 1})[0]
+    posted = _call(client, server, headers, "message_post", {
+        "model": "res.partner", "res_id": partner, "body": "<p><b>Progress</b> stored as HTML</p>",
+        "context": json.dumps({"mail_create_nosubscribe": True}),
+    })
+    try:
+        (message,) = _call(client, server, headers, "search_read", {
+            "model": "mail.message", "domain": json.dumps([["id", "=", posted["id"]]]),
+            "fields": json.dumps(["body"]),
+        })
+        assert "<b>Progress</b>" in message["body"]
+        assert "&lt;" not in message["body"]
+    finally:
+        _call(client, server, headers, "unlink", {"model": "mail.message", "ids": json.dumps([posted["id"]])})
+
+
 def test_the_session_uses_the_expected_transport(client, server):
     # ODOO_TEST_EXPECT_TRANSPORT=json2 when ODOO_TEST_SECRET is an API key on 19+
     expected = os.getenv("ODOO_TEST_EXPECT_TRANSPORT")

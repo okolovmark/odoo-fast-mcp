@@ -597,12 +597,20 @@ class OdooConnectionManager:
         What the chatter's *Log note* button posts: a comment with the note
         subtype. ``message_type`` defaults to ``notification`` over RPC, which
         Odoo treats as a system message, so it is set explicitly.
+
+        From Odoo 17 ``message_post`` escapes a body that is not ``Markup``,
+        and RPC cannot send one: the note would show its tags as text and lose
+        its formatting. ``body_is_html`` is Odoo's switch for that; Odoo 20
+        logs a warning for it on each call. Odoo 16 takes the string as HTML
+        and has no such argument.
         """
         kwargs: dict[str, Any] = {
             "body": body,
             "message_type": "comment",
             "subtype_xmlid": "mail.mt_note",
         }
+        if (self.major_version or 0) >= 17:
+            kwargs["body_is_html"] = True
         if attachment_ids:
             kwargs["attachment_ids"] = attachment_ids
         if context:
